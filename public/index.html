@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PortScan</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body data-theme="dark">
+  <div class="page-shell">
+    <header class="hero">
+      <div>
+        <span class="eyebrow">Local Recon Toolkit</span>
+        <h1>PortScan</h1>
+        <p>Scan ports, discover subdomains, and probe virtual hosts from one focused browser interface.</p>
+      </div>
+      <button class="theme-toggle" id="themeToggle" type="button">Light Mode</button>
+    </header>
+
+    <main class="layout">
+      <section class="panel tabs-panel">
+        <div class="feature-tabs" role="tablist" aria-label="Discovery modes">
+          <button class="tab-btn active" type="button" data-tab="portscan">Port Scanner</button>
+          <button class="tab-btn" type="button" data-tab="subdomain">Subdomain Discovery</button>
+          <button class="tab-btn" type="button" data-tab="vhost">Virtual Host Discovery</button>
+        </div>
+
+        <div class="tab-pane active" data-pane="portscan">
+          <div class="panel-header">
+            <div>
+              <h2>Port Scanner</h2>
+              <p>Scan a host for open ports with either batch or live streaming results.</p>
+            </div>
+            <div class="status-line"><span id="scanStatus">Ready</span></div>
+          </div>
+
+          <form id="portscanForm" class="stacked-form">
+            <div class="form-grid form-grid-4">
+              <label class="field">
+                <span>Target Host</span>
+                <input id="scanTarget" name="target" type="text" placeholder="127.0.0.1" required>
+              </label>
+              <label class="field">
+                <span>Start Port</span>
+                <input id="startPort" name="startPort" type="number" min="1" max="65535" value="1" required>
+              </label>
+              <label class="field">
+                <span>End Port</span>
+                <input id="endPort" name="endPort" type="number" min="1" max="65535" value="1024" required>
+              </label>
+              <label class="field">
+                <span>Timeout (ms)</span>
+                <input id="timeout" name="timeout" type="number" min="100" max="10000" value="1000" required>
+              </label>
+            </div>
+
+            <div class="form-grid form-grid-3">
+              <label class="field">
+                <span>Concurrency</span>
+                <input id="concurrency" name="concurrency" type="number" min="1" max="500" value="100" required>
+              </label>
+              <label class="field checkbox-field">
+                <span>Run mode</span>
+                <div class="checkbox-row">
+                  <input id="streamMode" name="streamMode" type="checkbox">
+                  <label for="streamMode">Use live streaming results</label>
+                </div>
+              </label>
+              <div class="field action-field">
+                <span>&nbsp;</span>
+                <div class="button-row">
+                  <button class="primary-button" id="scanButton" type="submit">Start Scan</button>
+                  <button class="ghost-button" id="scanCancelButton" type="button">Cancel</button>
+                </div>
+              </div>
+            </div>
+          </form>
+
+          <div class="progress-wrap" id="scanProgress" hidden>
+            <div class="progress-track"><div class="progress-bar" id="scanProgressBar"></div></div>
+            <div class="progress-label" id="scanProgressLabel"></div>
+          </div>
+
+          <div class="error-banner" id="scanError" hidden></div>
+
+          <div class="panel-subheader">
+            <h3>Summary</h3>
+            <div class="button-row compact">
+              <button class="ghost-button" id="scanCopySummary" type="button">Copy Summary</button>
+              <button class="ghost-button" id="scanExportJson" type="button">Export JSON</button>
+              <button class="ghost-button" id="scanExportCsv" type="button">Export CSV</button>
+            </div>
+          </div>
+          <div class="summary-grid" id="scanSummaryCards"></div>
+
+          <div class="table-shell">
+            <div class="panel-subheader tight">
+              <h3>Results</h3>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Port</th>
+                    <th>Status</th>
+                    <th>Service</th>
+                    <th>Notes</th>
+                  </tr>
+                </thead>
+                <tbody id="scanBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-pane" data-pane="subdomain">
+          <div class="panel-header">
+            <div>
+              <h2>Subdomain Discovery</h2>
+              <p>Combine certificate transparency results with brute-force DNS lookups.</p>
+            </div>
+            <div class="status-line"><span id="subdomainStatus">Ready</span></div>
+          </div>
+
+          <form id="subdomainForm" class="stacked-form">
+            <div class="form-grid form-grid-4">
+              <label class="field">
+                <span>Domain</span>
+                <input id="subdomainDomain" type="text" placeholder="example.com" required>
+              </label>
+              <label class="field">
+                <span>Concurrency</span>
+                <input id="subdomainConcurrency" type="number" min="1" max="500" value="50" required>
+              </label>
+              <label class="field">
+                <span>Timeout (ms)</span>
+                <input id="subdomainTimeout" type="number" min="100" max="30000" value="5000" required>
+              </label>
+              <div class="field action-field">
+                <span>&nbsp;</span>
+                <div class="button-row">
+                  <button class="primary-button" id="subdomainStartButton" type="submit">Start Discovery</button>
+                  <button class="ghost-button" id="subdomainCancelButton" type="button">Cancel</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="form-grid form-grid-3">
+              <label class="field checkbox-field">
+                <span>Sources</span>
+                <div class="checkbox-stack">
+                  <div class="checkbox-row">
+                    <input id="subdomainUseCrtSh" type="checkbox" checked>
+                    <label for="subdomainUseCrtSh">Use crt.sh</label>
+                  </div>
+                  <div class="checkbox-row">
+                    <input id="subdomainUseBruteforce" type="checkbox" checked>
+                    <label for="subdomainUseBruteforce">Use built-in wordlist</label>
+                  </div>
+                </div>
+              </label>
+              <label class="field field-wide">
+                <span>Custom Wordlist</span>
+                <textarea id="subdomainWordlist" rows="6" placeholder="Optional. One prefix per line. Leave blank to use the built-in list."></textarea>
+              </label>
+            </div>
+          </form>
+
+          <div class="error-banner" id="subdomainError" hidden></div>
+
+          <div class="panel-subheader">
+            <h3>Summary</h3>
+            <div class="button-row compact">
+              <button class="ghost-button" id="subdomainCopySummary" type="button">Copy Summary</button>
+              <button class="ghost-button" id="subdomainExportJson" type="button">Export JSON</button>
+              <button class="ghost-button" id="subdomainExportCsv" type="button">Export CSV</button>
+            </div>
+          </div>
+          <div class="summary-grid" id="subdomainSummaryCards"></div>
+
+          <div class="table-shell">
+            <div class="panel-subheader tight">
+              <h3>Results</h3>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Subdomain</th>
+                    <th>IP Addresses</th>
+                    <th>Count</th>
+                  </tr>
+                </thead>
+                <tbody id="subdomainBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-pane" data-pane="vhost">
+          <div class="panel-header">
+            <div>
+              <h2>Virtual Host Discovery</h2>
+              <p>Probe an IP with alternate Host headers to surface likely virtual hosts.</p>
+            </div>
+            <div class="status-line"><span id="vhostStatus">Ready</span></div>
+          </div>
+
+          <form id="vhostForm" class="stacked-form">
+            <div class="form-grid form-grid-4">
+              <label class="field">
+                <span>Target IP</span>
+                <input id="vhostTargetIp" type="text" placeholder="192.0.2.10" required>
+              </label>
+              <label class="field">
+                <span>Port</span>
+                <input id="vhostPort" type="number" min="1" max="65535" value="80" required>
+              </label>
+              <label class="field">
+                <span>Timeout (ms)</span>
+                <input id="vhostTimeout" type="number" min="100" max="5000" value="3000" required>
+              </label>
+              <div class="field action-field">
+                <span>&nbsp;</span>
+                <div class="button-row">
+                  <button class="primary-button" id="vhostStartButton" type="submit">Start Discovery</button>
+                  <button class="ghost-button" id="vhostCancelButton" type="button">Cancel</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="form-grid form-grid-3">
+              <label class="field checkbox-field">
+                <span>Transport</span>
+                <div class="checkbox-row">
+                  <input id="vhostSsl" type="checkbox">
+                  <label for="vhostSsl">Use HTTPS</label>
+                </div>
+              </label>
+              <label class="field">
+                <span>Concurrency</span>
+                <input id="vhostConcurrency" type="number" min="1" max="500" value="20" required>
+              </label>
+              <label class="field field-wide">
+                <span>Custom Hostnames</span>
+                <textarea id="vhostWordlist" rows="6" placeholder="Optional. One hostname prefix per line. Leave blank to use the built-in list."></textarea>
+              </label>
+            </div>
+          </form>
+
+          <div class="error-banner" id="vhostError" hidden></div>
+
+          <div class="panel-subheader">
+            <h3>Summary</h3>
+            <div class="button-row compact">
+              <button class="ghost-button" id="vhostCopySummary" type="button">Copy Summary</button>
+              <button class="ghost-button" id="vhostExportJson" type="button">Export JSON</button>
+              <button class="ghost-button" id="vhostExportCsv" type="button">Export CSV</button>
+            </div>
+          </div>
+          <div class="summary-grid" id="vhostSummaryCards"></div>
+
+          <div class="table-shell">
+            <div class="panel-subheader tight">
+              <h3>Results</h3>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Hostname</th>
+                    <th>Status</th>
+                    <th>Confidence</th>
+                    <th>Title</th>
+                    <th>Server</th>
+                    <th>Latency</th>
+                  </tr>
+                </thead>
+                <tbody id="vhostBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel history-panel">
+        <div class="panel-header">
+          <div>
+            <h2>History</h2>
+            <p>Recently completed scans and discovery jobs.</p>
+          </div>
+        </div>
+        <div id="historyList" class="history-list"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
