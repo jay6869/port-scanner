@@ -4,11 +4,20 @@ const dns = require('dns').promises;
 const http = require('http');
 const https = require('https');
 const path = require('path');
+const crypto = require('crypto');
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
-const MAX_PORTS_PER_SCAN = 10000;
+const MAX_PORTS_PER_SCAN = Number(process.env.PORTSCAN_MAX_PORTS_PER_SCAN) || 2048;
+const MAX_SUBDOMAIN_WORDLIST = Number(process.env.PORTSCAN_MAX_SUBDOMAIN_WORDLIST) || 200;
+const MAX_VHOST_WORDLIST = Number(process.env.PORTSCAN_MAX_VHOST_WORDLIST) || 200;
+const REQUEST_BODY_LIMIT = process.env.PORTSCAN_BODY_LIMIT || '32kb';
 const REQUEST_TIMEOUT_MS = 60000;
+const RATE_LIMIT_WINDOW_MS = Number(process.env.PORTSCAN_RATE_LIMIT_WINDOW_MS) || 60000;
+const RATE_LIMIT_MAX = Number(process.env.PORTSCAN_RATE_LIMIT_MAX) || 20;
+const AUTH_USER = process.env.PORTSCAN_BASIC_AUTH_USER || '';
+const AUTH_PASSWORD = process.env.PORTSCAN_BASIC_AUTH_PASSWORD || '';
+const AUTH_ENABLED = Boolean(AUTH_USER && AUTH_PASSWORD);
 
 const SERVICE_MAP = {
   21: 'FTP',
@@ -55,6 +64,145 @@ const DEFAULT_VHOST_WORDLIST = [
 ];
 
 const activeControllers = new Set();
+const rateLimitBuckets = new Map();
+const REQUEST_LIMITED_PATHS = new Set(['/health']);
+
+function readIntegerEnv(value, fallback) {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function getClientIp(req) {
+  const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  if (forwarded) {
+    return forwarded;
+  }
+
+  const remoteAddress = req.socket?.remoteAddress || req.ip || 'unknown';
+  return remoteAddress.startsWith('::ffff:') ? remoteAddress.slice(7) : remoteAddress;
+}
+
+function timingSafeEqualString(left, right) {
+  const leftBuffer = Buffer.from(String(left));
+  const rightBuffer = Buffer.from(String(right));
+  if (leftBuffer.length !== rightBuffer.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(leftBuffer, rightBuffer);
+}
+
+function parseBasicAuthHeader(header) {
+  if (!header || !header.startsWith('Basic ')) {
+    return null;
+  }
+
+  try {
+    const decoded = Buffer.from(header.slice(6), 'base64').toString('utf8');
+    const separator = decoded.indexOf(':');
+    if (separator < 0) {
+      return null;
+    }
+
+    return {
+      username: decoded.slice(0, separator),
+      password: decoded.slice(separator + 1),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function checkBasicAuth(req, res, next) {
+  if (!AUTH_ENABLED || REQUEST_LIMITED_PATHS.has(req.path) || req.method === 'OPTIONS') {
+    next();
+    return;
+  }
+
+  const credentials = parseBasicAuthHeader(req.headers.authorization);
+  const usernameMatches = credentials && timingSafeEqualString(credentials.username, AUTH_USER);
+  const passwordMatches = credentials && timingSafeEqualString(credentials.password, AUTH_PASSWORD);
+
+  if (usernameMatches && passwordMatches) {
+    next();
+    return;
+  }
+
+  res.setHeader('WWW-Authenticate', 'Basic realm="PortScan", charset="UTF-8"');
+  res.status(401).json({ error: 'Authentication required.' });
+}
+
+function rateLimitRequest(req, res, next) {
+  if (REQUEST_LIMITED_PATHS.has(req.path) || req.method === 'OPTIONS') {
+    next();
+    return;
+  }
+
+  const clientIp = getClientIp(req);
+  const now = Date.now();
+
+  for (const [bucketIp, bucket] of rateLimitBuckets.entries()) {
+    if (now > bucket.resetAt) {
+      rateLimitBuckets.delete(bucketIp);
+    }
+  }
+
+  const bucket = rateLimitBuckets.get(clientIp) || { count: 0, resetAt: now + RATE_LIMIT_WINDOW_MS };
+
+  if (now > bucket.resetAt) {
+    bucket.count = 0;
+    bucket.resetAt = now + RATE_LIMIT_WINDOW_MS;
+  }
+
+  bucket.count += 1;
+  rateLimitBuckets.set(clientIp, bucket);
+
+  if (bucket.count > RATE_LIMIT_MAX) {
+    res.setHeader('Retry-After', String(Math.ceil((bucket.resetAt - now) / 1000)));
+    res.status(429).json({ error: 'Too many requests. Please wait and try again.' });
+    return;
+  }
+
+  next();
+}
+
+function applySecurityHeaders(req, res, next) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  next();
+}
+
+function enforceWordlistLimit(wordlist, maxItems, label) {
+  if (!Array.isArray(wordlist)) {
+    return undefined;
+  }
+
+  if (wordlist.length > maxItems) {
+    const error = new Error(`${label} must not exceed ${maxItems} entries.`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  return wordlist;
+}
+
+function enforceDiscoveryLimits(body) {
+  if (Array.isArray(body.wordlist) && body.wordlist.length > MAX_SUBDOMAIN_WORDLIST) {
+    const error = new Error(`wordlist must not exceed ${MAX_SUBDOMAIN_WORDLIST} entries.`);
+    error.statusCode = 400;
+    throw error;
+  }
+}
+
+function enforceVhostLimits(body) {
+  if (Array.isArray(body.wordlist) && body.wordlist.length > MAX_VHOST_WORDLIST) {
+    const error = new Error(`wordlist must not exceed ${MAX_VHOST_WORDLIST} entries.`);
+    error.statusCode = 400;
+    throw error;
+  }
+}
 
 function timestamp() {
   return new Date().toISOString();
@@ -166,8 +314,8 @@ function validateScanInput(input) {
   if (!Number.isInteger(timeout) || timeout < 100 || timeout > 10000) {
     errors.push('timeout must be an integer between 100 and 10000 ms.');
   }
-  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 500) {
-    errors.push('concurrency must be an integer between 1 and 500.');
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 100) {
+    errors.push('concurrency must be an integer between 1 and 100.');
   }
 
   return {
@@ -701,6 +849,10 @@ function sendJsonError(res, statusCode, message) {
   res.status(statusCode).json({ error: message });
 }
 
+app.use(applySecurityHeaders);
+app.use(rateLimitRequest);
+app.use(checkBasicAuth);
+
 app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
@@ -712,7 +864,7 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.json({ limit: '128kb' }));
+app.use(express.json({ limit: REQUEST_BODY_LIMIT }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 app.get('/health', (req, res) => {
@@ -847,6 +999,7 @@ app.post('/api/subdomains', async (req, res) => {
 
   try {
     const body = req.body || {};
+    enforceDiscoveryLimits(body);
     const domain = typeof body.domain === 'string' ? body.domain.trim().toLowerCase().replace(/\.$/, '') : '';
     if (!isValidDomain(domain)) {
       sendJsonError(res, 400, 'domain must be a valid domain name.');
@@ -857,8 +1010,8 @@ app.post('/api/subdomains', async (req, res) => {
     const useBruteforce = body.useBruteforce !== false;
     const concurrency = parseInteger(body.concurrency) || 50;
     const timeoutMs = parseInteger(body.timeoutMs) || 5000;
-    if (concurrency < 1 || concurrency > 500) {
-      sendJsonError(res, 400, 'concurrency must be between 1 and 500.');
+    if (concurrency < 1 || concurrency > 100) {
+      sendJsonError(res, 400, 'concurrency must be between 1 and 100.');
       return;
     }
     if (timeoutMs < 100 || timeoutMs > 30000) {
@@ -892,7 +1045,7 @@ app.post('/api/subdomains', async (req, res) => {
   } catch (error) {
     logError(error);
     if (!res.headersSent) {
-      sendJsonError(res, 500, error.message || 'Failed to discover subdomains.');
+      sendJsonError(res, error.statusCode || 500, error.message || 'Failed to discover subdomains.');
     }
   } finally {
     clearTimeout(requestTimeout);
@@ -907,6 +1060,7 @@ app.post('/api/vhosts', async (req, res) => {
 
   try {
     const body = req.body || {};
+    enforceVhostLimits(body);
     const targetIp = typeof body.targetIp === 'string' ? body.targetIp.trim() : '';
     if (!isValidIpAddress(targetIp)) {
       sendJsonError(res, 400, 'targetIp must be a valid IP address.');
@@ -921,8 +1075,8 @@ app.post('/api/vhosts', async (req, res) => {
       sendJsonError(res, 400, 'port must be between 1 and 65535.');
       return;
     }
-    if (concurrency < 1 || concurrency > 500) {
-      sendJsonError(res, 400, 'concurrency must be between 1 and 500.');
+    if (concurrency < 1 || concurrency > 50) {
+      sendJsonError(res, 400, 'concurrency must be between 1 and 50.');
       return;
     }
     if (timeoutMs < 100 || timeoutMs > 5000) {
@@ -958,7 +1112,7 @@ app.post('/api/vhosts', async (req, res) => {
   } catch (error) {
     logError(error);
     if (!res.headersSent) {
-      sendJsonError(res, 500, error.message || 'Failed to discover virtual hosts.');
+      sendJsonError(res, error.statusCode || 500, error.message || 'Failed to discover virtual hosts.');
     }
   } finally {
     clearTimeout(requestTimeout);
@@ -984,6 +1138,7 @@ function startServer() {
 
   server = app.listen(PORT, () => {
     console.log(`PortScan running at http://localhost:${PORT}`);
+    console.log(`Auth: ${AUTH_ENABLED ? 'enabled' : 'disabled'}, rate limit: ${RATE_LIMIT_MAX}/${RATE_LIMIT_WINDOW_MS}ms, max ports per scan: ${MAX_PORTS_PER_SCAN}`);
   });
 
   const shutdown = () => {

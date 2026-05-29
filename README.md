@@ -26,6 +26,23 @@ Then open:
 http://localhost:3000
 ```
 
+## Public Deployment Hardening
+
+If you publish this app on a domain, set these environment variables on the host:
+
+```bash
+PORTSCAN_BASIC_AUTH_USER=your-user
+PORTSCAN_BASIC_AUTH_PASSWORD=your-strong-password
+PORTSCAN_RATE_LIMIT_MAX=20
+PORTSCAN_RATE_LIMIT_WINDOW_MS=60000
+PORTSCAN_MAX_PORTS_PER_SCAN=2048
+PORTSCAN_MAX_SUBDOMAIN_WORDLIST=200
+PORTSCAN_MAX_VHOST_WORDLIST=200
+PORTSCAN_BODY_LIMIT=32kb
+```
+
+When basic auth is configured, the browser will prompt for credentials before showing the app. The health endpoint stays unauthenticated for uptime checks. The rate limiter and request ceilings are enforced on the server so oversized scans and huge wordlists are rejected before they run.
+
 ## Usage
 
 1. Enter a target host such as `127.0.0.1` or a hostname you are authorized to test.
